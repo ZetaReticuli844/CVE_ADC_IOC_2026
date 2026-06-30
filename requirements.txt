@@ -1,0 +1,13 @@
+# NetScaler ADC CVE IoC - Requirements
+# Author: Derek
+# 
+# Core dependencies (all standard library - no pip install needed):
+#   re, sys, argparse, subprocess, collections, typing, socket, json
+#
+# Optional SSH support:
+#   paramiko - Pure Python SSH client (recommended for cross-platform use)
+#
+# Install paramiko for SSH mode:
+#   pip install -r requirements.txt
+
+paramiko>=2.7.0
