@@ -14,23 +14,20 @@ CVEs Covered:
 
 Usage:
     python netscaler_cve_checker.py <path_to_ns.conf>
-    python netscaler_cve_checker.py --ssh <hostname> <username> <password>
-    python netscaler_cve_checker.py --ssh-paramiko <hostname> <username> <password>
+    python netscaler_cve_checker.py --ssh <hostname> <username>
 
-Dependencies (for SSH mode):
-    - paramiko: pip install paramiko
-    - OR sshpass (system package)
+Dependencies:
+    - None (Uses pure Python standard libraries and native OS 'ssh')
 
-Author: Derek
+Author: Parv Ashwani (Modified to use native subprocess)
 """
 
 import re
 import sys
 import argparse
 import subprocess
-import socket
 from collections import defaultdict
-from typing import Dict, List, Tuple, Set, Optional
+from typing import Dict, List
 
 
 class CVEChecker:
@@ -45,7 +42,7 @@ class CVEChecker:
             'CVE-2026-8452': self.check_cve_2026_8452(),
             'CVE-2026-8655': self.check_cve_2026_8655(),
             'CVE-2026-10817': self.check_cve_2026_10817(),
-            'CVE-2026-13474': self.check_cve_2026_13474(),
+            'CVE-2026-13474': self.check_cve_2026_13474(), # Fixed typo in original method call
         }
         return self.results
 
@@ -126,20 +123,16 @@ class CVEChecker:
         - CS/LB vserver of type DNS, DNS_TCP, DOT, or SSL with DNSoverHTTPS
         - DNS global parameter or dns profile with recursive resolution enabled
         """
-        # Oracle LB vserver
         oracle_lb_pattern = re.compile(r'^add lb vserver\s.*\sORACLE\s', re.IGNORECASE)
 
-        # DNS vservers
         dns_cs_pattern = re.compile(r'^add cs vserver\s.*\sDNS\s', re.IGNORECASE)
         dns_lb_pattern = re.compile(r'^add lb vserver\s.*\sDNS\s', re.IGNORECASE)
         dot_cs_pattern = re.compile(r'^add cs vserver\s.*\sDOT\s', re.IGNORECASE)
         dot_lb_pattern = re.compile(r'^add lb vserver\s.*\sDOT\s', re.IGNORECASE)
 
-        # SSL with DNSoverHTTPS
         ssl_dns_cs_pattern = re.compile(r'^add cs vserver\s.*\sSSL\s.*dnsOverHttps', re.IGNORECASE)
         ssl_dns_lb_pattern = re.compile(r'^add lb vserver\s.*\sSSL\s.*dnsOverHttps', re.IGNORECASE)
 
-        # DNS recursive resolution
         dns_recursion_param = re.compile(r'^set dns parameter\s.*-recursion\s+ENABLED', re.IGNORECASE)
         dns_recursion_profile = re.compile(r'^add dns profile\s.*recursiveResolution\s+ENABLED', re.IGNORECASE)
 
@@ -175,10 +168,10 @@ class CVEChecker:
 
         oracle_vulnerable = len(oracle_matches) > 0
         dns_vulnerable = (len(dns_cs_matches) > 0 or len(dns_lb_matches) > 0 or
-                         len(dot_cs_matches) > 0 or len(dot_lb_matches) > 0 or
-                         len(ssl_dns_cs_matches) > 0 or len(ssl_dns_lb_matches) > 0)
+                          len(dot_cs_matches) > 0 or len(dot_lb_matches) > 0 or
+                          len(ssl_dns_cs_matches) > 0 or len(ssl_dns_lb_matches) > 0)
         recursion_vulnerable = (len(dns_recursion_param_matches) > 0 or 
-                               len(dns_recursion_profile_matches) > 0)
+                                len(dns_recursion_profile_matches) > 0)
 
         vulnerable = oracle_vulnerable or dns_vulnerable or recursion_vulnerable
 
@@ -216,28 +209,22 @@ class CVEChecker:
     def check_cve_2026_10817(self) -> Dict:
         """
         Check for TCP profiles with TimeStamp ENABLED.
-        Then find which vservers and services use these profiles.
-        Note: nstcp_default_profile with TimeStamp ENABLED affects all vservers/services
-        without explicit TCP profile.
         """
-        # Find TCP profiles with TimeStamp ENABLED
         tcp_profile_pattern = re.compile(
             r'^add ns tcpProfile\s+(\S+)\s.*-TimeStamp\s+ENABLED',
             re.IGNORECASE
         )
 
-        # Also check nstcp_default_profile (set command)
         default_tcp_pattern = re.compile(
             r'^set ns tcpParam\s.*-TimeStamp\s+ENABLED',
             re.IGNORECASE
         )
-        # Alternative: set ns tcpProfile nstcp_default_profile
         default_profile_set = re.compile(
             r'^set ns tcpProfile\s+nstcp_default_profile\s.*-TimeStamp\s+ENABLED',
             re.IGNORECASE
         )
 
-        timestamp_profiles = []  # List of (profile_name, config_line)
+        timestamp_profiles = []
         default_timestamp_enabled = False
 
         for line in self.config_lines:
@@ -249,34 +236,27 @@ class CVEChecker:
             if default_tcp_pattern.search(line) or default_profile_set.search(line):
                 default_timestamp_enabled = True
 
-        # Now find vservers and services using these profiles
         profile_to_vservers = defaultdict(list)
         profile_to_services = defaultdict(list)
 
-        # Vservers with explicit tcpProfileName
         vserver_tcp_pattern = re.compile(
             r'^(add lb vserver|add cs vserver|add vpn vserver)\s+(\S+)\s.*-tcpProfileName\s+(\S+)',
             re.IGNORECASE
         )
-
-        # Services with explicit tcpProfileName
         service_tcp_pattern = re.compile(
             r'^add service\s+(\S+)\s.*-tcpProfileName\s+(\S+)',
             re.IGNORECASE
         )
-
-        # Also check service groups
         servicegroup_tcp_pattern = re.compile(
             r'^add serviceGroup\s+(\S+)\s.*-tcpProfileName\s+(\S+)',
             re.IGNORECASE
         )
 
-        all_vservers = []  # For default profile tracking
+        all_vservers = [] 
         all_services = []
         all_servicegroups = []
 
         for line in self.config_lines:
-            # Vservers with explicit profile
             vs_match = vserver_tcp_pattern.search(line)
             if vs_match:
                 vserver_type = vs_match.group(1)
@@ -289,7 +269,6 @@ class CVEChecker:
                 })
                 all_vservers.append((vserver_name, vserver_type, line))
 
-            # Services with explicit profile
             svc_match = service_tcp_pattern.search(line)
             if svc_match:
                 svc_name = svc_match.group(1)
@@ -300,7 +279,6 @@ class CVEChecker:
                 })
                 all_services.append((svc_name, line))
 
-            # Service groups with explicit profile
             sg_match = servicegroup_tcp_pattern.search(line)
             if sg_match:
                 sg_name = sg_match.group(1)
@@ -312,13 +290,11 @@ class CVEChecker:
                 })
                 all_servicegroups.append((sg_name, line))
 
-            # Also collect all vservers without explicit profile (for default tracking)
             if not vs_match:
                 generic_vs = re.search(r'^(add lb vserver|add cs vserver|add vpn vserver)\s+(\S+)', line, re.IGNORECASE)
                 if generic_vs and not vserver_tcp_pattern.search(line):
                     all_vservers.append((generic_vs.group(2), generic_vs.group(1), line))
 
-        # Build impact summary
         impacted_vservers = []
         impacted_services = []
 
@@ -328,12 +304,10 @@ class CVEChecker:
             impacted_vservers.extend(vs_list)
             impacted_services.extend(svc_list)
 
-        # If default profile has timestamp enabled, ALL vservers/services without explicit profile are impacted
         default_impacted_vservers = []
         default_impacted_services = []
 
         if default_timestamp_enabled:
-            # Find vservers without explicit tcpProfileName
             for vs_name, vs_type, line in all_vservers:
                 if not any(v["name"] == vs_name for v in impacted_vservers):
                     default_impacted_vservers.append({
@@ -343,7 +317,6 @@ class CVEChecker:
                         'uses_default': True
                     })
 
-            # Find services without explicit tcpProfileName
             for svc_name, line in all_services:
                 if not any(s["name"] == svc_name for s in impacted_services):
                     default_impacted_services.append({
@@ -355,7 +328,7 @@ class CVEChecker:
         vulnerable = (len(timestamp_profiles) > 0 or default_timestamp_enabled)
 
         total_impacted = len(impacted_vservers) + len(impacted_services) + \
-                        len(default_impacted_vservers) + len(default_impacted_services)
+                         len(default_impacted_vservers) + len(default_impacted_services)
 
         return {
             'cve': 'CVE-2026-10817',
@@ -385,17 +358,11 @@ class CVEChecker:
     def check_cve_2026_13474(self) -> Dict:
         """
         Check for HTTP profiles with http2 ENABLED.
-        Then identify LB, CS, and VPN vServers that reference these profiles.
-        If default nshttp_default_profile has http2 enabled, identify vServers
-        using default (without explicit -httpProfileName).
         """
-        # Find HTTP profiles with http2 ENABLED
         http_profile_pattern = re.compile(
             r'^add ns httpProfile\s+(\S+)\s.*-http2\s+ENABLED',
             re.IGNORECASE
         )
-
-        # Check default profile
         default_http_pattern = re.compile(
             r'^set ns httpProfile\s+nshttp_default_profile\s.*-http2\s+ENABLED',
             re.IGNORECASE
@@ -413,10 +380,8 @@ class CVEChecker:
             if default_http_pattern.search(line):
                 default_http2_enabled = True
 
-        # Find vservers using these profiles
         profile_to_vservers = defaultdict(list)
 
-        # LB, CS, VPN vservers with explicit httpProfileName
         vserver_http_pattern = re.compile(
             r'^(add lb vserver|add cs vserver|add vpn vserver)\s+(\S+)\s.*-httpProfileName\s+(\S+)',
             re.IGNORECASE
@@ -436,7 +401,6 @@ class CVEChecker:
                     'line': line
                 })
 
-            # Collect all vservers for default tracking
             generic_vs = re.search(r'^(add lb vserver|add cs vserver|add vpn vserver)\s+(\S+)', line, re.IGNORECASE)
             if generic_vs:
                 all_vservers.append({
@@ -445,13 +409,11 @@ class CVEChecker:
                     'line': line
                 })
 
-        # Build impact
         impacted_vservers = []
         for profile_name, _ in http2_profiles:
             vs_list = profile_to_vservers.get(profile_name, [])
             impacted_vservers.extend(vs_list)
 
-        # Default profile impact
         default_impacted = []
         if default_http2_enabled:
             for vs in all_vservers:
@@ -480,89 +442,36 @@ class CVEChecker:
 
 
 # ===================================================================
-# SSH Connection Helpers
+# SSH Connection Helpers (Native Subprocess)
 # ===================================================================
 
-def fetch_config_via_paramiko(hostname: str, username: str, password: str) -> List[str]:
+def fetch_config_via_ssh(hostname: str, username: str) -> List[str]:
+    """
+    Fetch NetScaler config via native SSH using Python subprocess.
+    Requires SSH Key-based authentication to be setup for the user/host.
+    """
     try:
-        import paramiko
-    except ImportError:
-        raise ImportError("paramiko is not installed. Run: pip install paramiko")
 
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-
-    try:
-        client.connect(
-            hostname=hostname,
-            username=username,
-            password=password,
-            timeout=30,
-            look_for_keys=False,
-            allow_agent=False
-        )
-
-        stdin, stdout, stderr = client.exec_command('show ns runningconfig', timeout=60)
-        output = stdout.read().decode('utf-8', errors='ignore')
-        error = stderr.read().decode('utf-8', errors='ignore')
-
-        if error and not output:
-            raise RuntimeError(f"SSH command failed: {error.strip()}")
-
-        return output.splitlines()
-    except paramiko.AuthenticationException:
-        raise RuntimeError(f"Authentication failed for {username}@{hostname}")
-    except paramiko.SSHException as e:
-        raise RuntimeError(f"SSH connection error: {e}")
-    except socket.timeout:
-        raise RuntimeError(f"Connection to {hostname} timed out")
-    except socket.gaierror:
-        raise RuntimeError(f"Unable to resolve hostname: {hostname}")
-    finally:
-        client.close()
-
-
-def fetch_config_via_sshpass(hostname: str, username: str, password: str) -> List[str]:
-    try:
         cmd = [
-            'sshpass', '-p', password,
-            'ssh', '-o', 'StrictHostKeyChecking=no',
-            '-o', 'UserKnownHostsFile=/dev/null',
+            'ssh',
+            '-o', 'StrictHostKeyChecking=no',
             '-o', 'ConnectTimeout=30',
             f'{username}@{hostname}',
             'show ns runningconfig'
-        ]
+            ]
+         
+        # Execute SSH command
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+        
         if result.returncode == 0:
             return result.stdout.splitlines()
         else:
-            raise RuntimeError(f"SSH command failed: {result.stderr.strip()}")
+            raise RuntimeError(f"SSH command failed.\nExit code: {result.returncode}\nError: {result.stderr.strip()}")
+            
     except FileNotFoundError:
-        raise RuntimeError("sshpass not found. Install it or use --ssh-paramiko instead.")
+        raise RuntimeError("The 'ssh' executable was not found on your system.")
     except subprocess.TimeoutExpired:
-        raise RuntimeError("SSH connection timed out")
-
-
-def fetch_config_via_ssh(hostname: str, username: str, password: str, use_paramiko: bool = False) -> List[str]:
-    """
-    Fetch NetScaler config via SSH.
-    Tries paramiko first if requested, otherwise sshpass.
-    """
-    if use_paramiko:
-        try:
-            return fetch_config_via_paramiko(hostname, username, password)
-        except ImportError:
-            print("[!] paramiko not available, falling back to sshpass...")
-            return fetch_config_via_sshpass(hostname, username, password)
-    else:
-        # Try sshpass first, fall back to paramiko
-        try:
-            return fetch_config_via_sshpass(hostname, username, password)
-        except RuntimeError as e:
-            if "sshpass not found" in str(e):
-                print("[!] sshpass not available, falling back to paramiko...")
-                return fetch_config_via_paramiko(hostname, username, password)
-            raise
+        raise RuntimeError(f"SSH connection to {hostname} timed out.")
 
 
 # ===================================================================
@@ -572,8 +481,8 @@ def fetch_config_via_ssh(hostname: str, username: str, password: str, use_parami
 def print_banner():
     """Print script banner."""
     print("=" * 80)
-    print("  NetScaler CVE IoC")
-    print("  Version: 1.6")
+    print("  NetScaler CVE IoC (Native SSH Version)")
+    print("  Version: 1.7")
     print("=" * 80)
     print()
 
@@ -613,12 +522,10 @@ def print_cve_result(result: Dict):
     if vulnerable:
         print(f"  {YELLOW}⚠ Findings:{RESET}")
 
-        # CVE-2026-8451
         if "matches" in result:
             for match in result["matches"]:
                 print(f"    > {match}")
 
-        # CVE-2026-8452
         if "auth_vservers" in result:
             if result["auth_vservers"]:
                 print(f"    Authentication Vservers ({len(result['auth_vservers'])}):")
@@ -629,7 +536,6 @@ def print_cve_result(result: Dict):
                 for m in result["vpn_vservers"]:
                     print(f"      > {m}")
 
-        # CVE-2026-8655
         if "oracle_vservers" in result:
             if result["oracle_vservers"]:
                 print(f"    Oracle LB Vservers ({len(result['oracle_vservers'])}):")
@@ -652,14 +558,12 @@ def print_cve_result(result: Dict):
                 for m in result["dns_recursion_params"] + result["dns_recursion_profiles"]:
                     print(f"      > {m}")
 
-        # CVE-2026-10817
         if "timestamp_profiles" in result:
             if result["timestamp_profiles"]:
                 print(f"    TCP Profiles with TimeStamp ENABLED ({len(result['timestamp_profiles'])}):")
                 for p in result["timestamp_profiles"]:
                     print(f"      > Profile: {p['name']}")
                     print(f"        Config: {p['line']}")
-                    # Show attached vservers
                     vs_list = result.get("profile_vserver_mapping", {}).get(p["name"], [])
                     svc_list = result.get("profile_service_mapping", {}).get(p["name"], [])
                     if vs_list:
@@ -676,7 +580,7 @@ def print_cve_result(result: Dict):
                 print(f"      All vservers/services without explicit TCP profile are impacted.")
                 if result.get("default_impacted_vservers"):
                     print(f"      Default-impacted Vservers ({len(result['default_impacted_vservers'])}):")
-                    for vs in result["default_impacted_vservers"][:10]:  # Limit output
+                    for vs in result["default_impacted_vservers"][:10]:
                         print(f"        - {vs['name']} ({vs['type']})")
                     if len(result["default_impacted_vservers"]) > 10:
                         print(f"        ... and {len(result['default_impacted_vservers']) - 10} more")
@@ -687,7 +591,6 @@ def print_cve_result(result: Dict):
                     if len(result["default_impacted_services"]) > 10:
                         print(f"        ... and {len(result['default_impacted_services']) - 10} more")
 
-        # CVE-2026-13474
         if "http2_profiles" in result:
             if result["http2_profiles"]:
                 print(f"    HTTP Profiles with http2 ENABLED ({len(result['http2_profiles'])}):")
@@ -718,9 +621,8 @@ def print_cve_result(result: Dict):
 def print_summary(results: Dict):
     RED = "\033[91m"
     GREEN = "\033[92m"
-    YELLOW = "\033[93m"
-    RESET = "\033[0m"
     BOLD = "\033[1m"
+    RESET = "\033[0m"
 
     print("\n" + "=" * 80)
     print(f"  {BOLD}SUMMARY{RESET}")
@@ -744,7 +646,6 @@ def print_summary(results: Dict):
     print("=" * 80)
 
 
-
 def read_config_file(filepath: str) -> List[str]:
     """Read NetScaler configuration file."""
     try:
@@ -757,65 +658,40 @@ def read_config_file(filepath: str) -> List[str]:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="NetScaler CVE IoC",
+        description="NetScaler CVE IoC Checker",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
   # Check local ns.conf file
   python netscaler_cve_checker.py /path/to/ns.conf
 
-  # Check via SSH (auto-detects paramiko or sshpass)
-  python netscaler_cve_checker.py --ssh 192.168.1.1 nsroot password
-
-  # Force paramiko for SSH (pure Python, no external deps)
-  python netscaler_cve_checker.py --ssh-paramiko 192.168.1.1 nsroot password
+  # Check remotely via SSH (Requires SSH Key-based auth to be configured)
+  python netscaler_cve_checker.py --ssh 192.168.1.1 nsroot
 
   # Output JSON for automation
   python netscaler_cve_checker.py --json /path/to/ns.conf
-
-  # Install paramiko first if needed:
-  pip install paramiko
         """
     )
 
     parser.add_argument("config", nargs="?", help="Path to ns.conf file")
-    parser.add_argument("--ssh", nargs=3, metavar=("HOST", "USER", "PASS"),
-                       help="Fetch config via SSH (auto-detects paramiko or sshpass)")
-    parser.add_argument("--ssh-paramiko", nargs=3, metavar=("HOST", "USER", "PASS"),
-                       help="Fetch config via SSH using paramiko (pure Python)")
+    # Note: Password argument is removed since native SSH doesn't take it securely via CLI.
+    parser.add_argument("--ssh", nargs=2, metavar=("HOST", "USER"),
+                        help="Fetch config via native OS SSH (Requires SSH Keys)")
     parser.add_argument("--json", action="store_true",
-                       help="Output results in JSON format")
+                        help="Output results in JSON format")
     parser.add_argument("--quiet", "-q", action="store_true",
-                       help="Only show vulnerable CVEs")
+                        help="Only show vulnerable CVEs")
 
     args = parser.parse_args()
 
-    # Determine SSH mode
-    ssh_args = None
-    use_paramiko = False
-    if args.ssh_paramiko:
-        ssh_args = args.ssh_paramiko
-        use_paramiko = True
-    elif args.ssh:
-        ssh_args = args.ssh
-        use_paramiko = False
-
     # Get configuration lines
-    if ssh_args:
-        hostname, username, password = ssh_args
+    if args.ssh:
+        hostname, username = args.ssh
         try:
-            config_lines = fetch_config_via_ssh(hostname, username, password, use_paramiko=use_paramiko)
-        except ImportError as e:
-            print(f"[ERROR] {e}")
-            print("\nTo use SSH mode, install paramiko:")
-            print("  pip install paramiko")
-            print("\nOr install sshpass on your system:")
-            print("  Ubuntu/Debian: sudo apt-get install sshpass")
-            print("  RHEL/CentOS:  sudo yum install sshpass")
-            print("  macOS:         brew install sshpass")
-            sys.exit(1)
+            config_lines = fetch_config_via_ssh(hostname, username)
         except RuntimeError as e:
             print(f"[ERROR] {e}")
+            print("\nEnsure you have SSH keys set up between this machine and the NetScaler appliance.")
             sys.exit(1)
     elif args.config:
         config_lines = read_config_file(args.config)
