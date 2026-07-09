@@ -19,7 +19,7 @@ Usage:
 Dependencies:
     - None (Uses pure Python standard libraries and native OS 'ssh')
 
-Author: Parv Ashwani (Modified to use native subprocess)
+Author: Derek
 """
 
 import re
